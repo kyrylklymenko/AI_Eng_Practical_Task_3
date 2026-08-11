@@ -6,6 +6,7 @@ from src.config import Settings
 from src.embeddings import EmbeddingService
 from src.retrieval.vector_store import VectorStore
 from src.chat.orchestrator import ChatOrchestrator
+from src.reservations import ReservationService
 
 
 @lru_cache()
@@ -36,3 +37,8 @@ def get_orchestrator() -> ChatOrchestrator:
         chat_model=settings.chat_model,
         retrieval_top_k=settings.retrieval_top_k,
     )
+
+
+@lru_cache()
+def get_reservation_service() -> ReservationService:
+    return ReservationService()

@@ -13,11 +13,14 @@ contain an answer, the assistant returns its explicit fallback response.
 - PostgreSQL with pgvector stores 1536-dimensional document embeddings.
 - `src/chat/orchestrator.py` coordinates embedding, retrieval, and generation.
 - `src/api/main.py` exposes a minimal public API with source citations.
+- `src/reservations.py` creates reservations for exact available slots.
 
 The database also contains tables for spaces, working hours, availability, and
-reservations. Those tables are seeded for future work but are not exposed by
-the current API. This version is read-only documentation chat; it does not
-create reservations or query dynamic availability.
+reservations. `POST /reservations` accepts customer details and creates a
+reservation only when the requested exact availability slot is open. The
+operation locks the slot, records the reservation, and marks the slot
+unavailable in one database transaction. Dynamic availability lookup is not
+yet exposed as a separate endpoint.
 
 ## Setup
 
@@ -81,6 +84,22 @@ curl -X POST http://127.0.0.1:8000/chat `
 The response contains `answer`, optional token `usage`, and citation metadata
 (`source`, `heading`, and vector `distance`). Retrieved document contents are
 not returned by the API.
+
+### Create A Reservation
+
+Reservations must match an existing available slot. The API checks the space
+capacity, so `party_size` must not exceed the selected room's capacity. It
+returns `409 Conflict` when a valid slot is already unavailable and `404` when
+the named space does not exist.
+
+```powershell
+curl -X POST http://127.0.0.1:8000/reservations `
+	-H "Content-Type: application/json" `
+	-d '{"customer_name":"Avery Morgan","customer_contact":"avery@example.com","space_name":"Studio A","date":"2026-08-12","start_time":"09:00:00","end_time":"11:00:00","party_size":6}'
+```
+
+The `201 Created` confirmation includes reservation and room details but never
+returns `customer_contact`.
 
 ## Tests
 

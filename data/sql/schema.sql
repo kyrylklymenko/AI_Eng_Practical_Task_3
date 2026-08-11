@@ -32,22 +32,24 @@ CREATE TABLE working_hours (
 
 CREATE TABLE availability (
     id SERIAL PRIMARY KEY,
-    space_id INTEGER REFERENCES spaces(id),
+    space_id INTEGER NOT NULL REFERENCES spaces(id),
     date DATE NOT NULL,
     start_time TIME NOT NULL,
     end_time TIME NOT NULL,
     is_available BOOLEAN NOT NULL DEFAULT TRUE,
+    CHECK (end_time > start_time),
     UNIQUE (space_id, date, start_time, end_time)
 );
 
 CREATE TABLE reservations (
     id SERIAL PRIMARY KEY,
-    space_id INTEGER REFERENCES spaces(id),
+    space_id INTEGER NOT NULL REFERENCES spaces(id),
     customer_name TEXT NOT NULL,
     customer_contact TEXT NOT NULL,
     date DATE NOT NULL,
     start_time TIME NOT NULL,
     end_time TIME NOT NULL,
-    party_size INTEGER,
-    created_at TIMESTAMP DEFAULT NOW()
+    party_size INTEGER NOT NULL CHECK (party_size > 0),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    CHECK (end_time > start_time)
 );
