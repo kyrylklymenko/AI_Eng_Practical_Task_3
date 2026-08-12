@@ -13,14 +13,15 @@ contain an answer, the assistant returns its explicit fallback response.
 - PostgreSQL with pgvector stores 1536-dimensional document embeddings.
 - `src/chat/orchestrator.py` coordinates embedding, retrieval, and generation.
 - `src/api/main.py` exposes a minimal public API with source citations.
-- `src/reservations.py` creates reservations for exact available slots.
+- `src/reservations.py` manages held reservation requests and approval decisions.
+- `src/agents/approval_agent.py` is a LangChain administrator-facing agent.
 
 The database also contains tables for spaces, working hours, availability, and
 reservations. `POST /reservations` accepts customer details and creates a
-reservation only when the requested exact availability slot is open. The
-operation locks the slot, records the reservation, and marks the slot
-unavailable in one database transaction. Dynamic availability lookup is not
-yet exposed as a separate endpoint.
+pending reservation request only when the requested exact availability slot is
+open. The operation holds the slot while the administrator decides. Approval
+confirms the hold; refusal releases the exact slot in the same transaction.
+Dynamic availability lookup is not yet exposed as a separate endpoint.
 
 ## Setup
 
@@ -51,7 +52,8 @@ python -m src.ingestion.embed_and_load
 ```
 
 The final ingestion command requires both a configured OpenRouter key and a
-reachable PostgreSQL database.
+reachable PostgreSQL database. The approval tables are part of the schema, so
+reinitialize a local course database created before this feature was added.
 
 ## Run The API
 
@@ -85,7 +87,7 @@ The response contains `answer`, optional token `usage`, and citation metadata
 (`source`, `heading`, and vector `distance`). Retrieved document contents are
 not returned by the API.
 
-### Create A Reservation
+### Submit A Reservation Request
 
 Reservations must match an existing available slot. The API checks the space
 capacity, so `party_size` must not exceed the selected room's capacity. It
@@ -98,8 +100,33 @@ curl -X POST http://127.0.0.1:8000/reservations `
 	-d '{"customer_name":"Avery Morgan","customer_contact":"avery@example.com","space_name":"Studio A","date":"2026-08-12","start_time":"09:00:00","end_time":"11:00:00","party_size":6}'
 ```
 
-The `201 Created` confirmation includes reservation and room details but never
-returns `customer_contact`.
+The `202 Accepted` response includes `approval_request_id` and a `PENDING`
+status, but never returns `customer_contact`.
+
+### Administrator Approval Agent
+
+This course demonstration uses a local API endpoint instead of an email or
+messenger service. The second agent is a LangChain tool-calling agent that
+inspects the pending request, then applies the explicit administrator decision.
+
+Inspect a request:
+
+```powershell
+curl http://127.0.0.1:8000/admin/approvals/1
+```
+
+Approve it:
+
+```powershell
+curl -X POST http://127.0.0.1:8000/admin/approvals/1/decision `
+	-H "Content-Type: application/json" `
+	-d '{"decision":"approve","note":"Approved for the workshop."}'
+```
+
+To refuse instead, send `{"decision":"refuse"}`. A refusal releases the
+held slot so it can be requested again. This endpoint is intentionally
+unauthenticated and synchronous because it is a local course exercise, not a
+production administrator channel.
 
 ## Tests
 

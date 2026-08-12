@@ -8,9 +8,19 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from src.api.dependencies import get_orchestrator, get_reservation_service
+from src.api.dependencies import (
+	get_approval_agent,
+	get_approval_service,
+	get_orchestrator,
+	get_reservation_service,
+)
+from src.agents.approval_agent import ApprovalAgent
 from src.chat.orchestrator import ChatOrchestrator
 from src.reservations import (
+	ApprovalAlreadyDecidedError,
+	ApprovalRequest,
+	ApprovalRequestNotFoundError,
+	ApprovalService,
 	ReservationService,
 	ReservationUnavailableError,
 	ReservationRequest as ReservationCreateRequest,
@@ -92,6 +102,8 @@ class ReservationResponse(BaseModel):
 	"""Reservation confirmation that intentionally excludes customer contact data."""
 
 	id: int
+	approval_request_id: int
+	approval_status: str
 	space_name: str
 	date: date
 	start_time: time
@@ -99,6 +111,41 @@ class ReservationResponse(BaseModel):
 	party_size: int
 	hourly_rate: float
 	created_at: datetime
+
+
+class ApprovalResponse(BaseModel):
+	"""Administrator-safe approval request details."""
+
+	id: int
+	reservation_id: int
+	status: str
+	space_name: str
+	date: date
+	start_time: time
+	end_time: time
+	party_size: int
+	hourly_rate: float
+	created_at: datetime
+	decision_note: str | None = None
+	decided_at: datetime | None = None
+	decided_by: str | None = None
+
+
+class ApprovalDecisionRequest(BaseModel):
+	"""Explicit instruction supplied by the human administrator."""
+
+	decision: str = Field(pattern="^(approve|refuse)$")
+	note: str | None = Field(default=None, max_length=1000)
+
+	@field_validator("note")
+	@classmethod
+	def normalize_note(cls, value: str | None) -> str | None:
+		return value.strip() if value and value.strip() else None
+
+
+class ApprovalDecisionResponse(BaseModel):
+	approval: ApprovalResponse
+	agent_message: str
 
 
 app = FastAPI(
@@ -144,12 +191,12 @@ def chat(
 	return ChatResponseModel(answer=response.answer, usage=usage, citations=citations)
 
 
-@app.post("/reservations", response_model=ReservationResponse, status_code=201, tags=["reservations"])
+@app.post("/reservations", response_model=ReservationResponse, status_code=202, tags=["reservations"])
 def create_reservation(
 	request: ReservationRequest,
 	service: ReservationService = Depends(get_reservation_service),
 ) -> ReservationResponse:
-	"""Create a reservation for an exact available time slot."""
+	"""Submit a reservation request and hold its exact available time slot."""
 	try:
 		reservation = service.create(
 			ReservationCreateRequest(
@@ -171,6 +218,8 @@ def create_reservation(
 
 	return ReservationResponse(
 		id=reservation.id,
+		approval_request_id=reservation.approval_request_id,
+		approval_status=reservation.approval_status,
 		space_name=reservation.space_name,
 		date=reservation.date,
 		start_time=reservation.start_time,
@@ -181,8 +230,69 @@ def create_reservation(
 	)
 
 
+@app.get("/admin/approvals/{approval_request_id}", response_model=ApprovalResponse, tags=["admin"])
+def get_approval_request(
+	approval_request_id: int,
+	service: ApprovalService = Depends(get_approval_service),
+) -> ApprovalResponse:
+	"""Show an administrator the details needed to make a reservation decision."""
+	try:
+		return _approval_response(service.get(approval_request_id))
+	except ApprovalRequestNotFoundError as error:
+		raise HTTPException(status_code=404, detail="Approval request was not found.") from error
+	except Exception as error:
+		raise HTTPException(status_code=500, detail="Unable to retrieve the approval request.") from error
+
+
+@app.post(
+	"/admin/approvals/{approval_request_id}/decision",
+	response_model=ApprovalDecisionResponse,
+	tags=["admin"],
+)
+def decide_approval_request(
+	approval_request_id: int,
+	request: ApprovalDecisionRequest,
+	service: ApprovalService = Depends(get_approval_service),
+	agent: ApprovalAgent = Depends(get_approval_agent),
+) -> ApprovalDecisionResponse:
+	"""Use the LangChain administrator agent to apply an explicit human decision."""
+	try:
+		service.get(approval_request_id)
+		agent_message = agent.decide(approval_request_id, request.decision, request.note)
+		approval = service.get(approval_request_id)
+	except ApprovalRequestNotFoundError as error:
+		raise HTTPException(status_code=404, detail="Approval request was not found.") from error
+	except ApprovalAlreadyDecidedError as error:
+		raise HTTPException(status_code=409, detail="Approval request has already been decided.") from error
+	except Exception as error:
+		raise HTTPException(status_code=500, detail="Unable to process the administrator decision.") from error
+
+	return ApprovalDecisionResponse(
+		approval=_approval_response(approval),
+		agent_message=agent_message,
+	)
+
+
 def _citation_heading(metadata: Any) -> str | None:
 	if not isinstance(metadata, dict):
 		return None
 	heading = metadata.get("heading")
 	return heading if isinstance(heading, str) and heading else None
+
+
+def _approval_response(approval: ApprovalRequest) -> ApprovalResponse:
+	return ApprovalResponse(
+		id=approval.id,
+		reservation_id=approval.reservation_id,
+		status=approval.status,
+		space_name=approval.space_name,
+		date=approval.date,
+		start_time=approval.start_time,
+		end_time=approval.end_time,
+		party_size=approval.party_size,
+		hourly_rate=float(approval.hourly_rate),
+		created_at=approval.created_at,
+		decision_note=approval.decision_note,
+		decided_at=approval.decided_at,
+		decided_by=approval.decided_by,
+	)

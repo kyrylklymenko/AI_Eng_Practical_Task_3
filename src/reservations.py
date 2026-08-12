@@ -23,6 +23,14 @@ class ReservationUnavailableError(ReservationError):
     """Raised when the requested slot cannot be reserved."""
 
 
+class ApprovalRequestNotFoundError(ReservationError):
+    """Raised when an approval request does not exist."""
+
+
+class ApprovalAlreadyDecidedError(ReservationError):
+    """Raised when a non-pending approval request is decided again."""
+
+
 @dataclass(frozen=True)
 class ReservationRequest:
     customer_name: str
@@ -37,6 +45,8 @@ class ReservationRequest:
 @dataclass(frozen=True)
 class Reservation:
     id: int
+    approval_request_id: int
+    approval_status: str
     space_name: str
     date: date
     start_time: time
@@ -44,6 +54,23 @@ class Reservation:
     party_size: int
     hourly_rate: Decimal
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    id: int
+    reservation_id: int
+    status: str
+    space_name: str
+    date: date
+    start_time: time
+    end_time: time
+    party_size: int
+    hourly_rate: Decimal
+    created_at: datetime
+    decision_note: str | None
+    decided_at: datetime | None
+    decided_by: str | None
 
 
 class ReservationService:
@@ -104,10 +131,11 @@ class ReservationService:
                     date,
                     start_time,
                     end_time,
-                    party_size
+                    party_size,
+                    approval_status
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING id, created_at;
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'PENDING')
+                RETURNING id, approval_status, created_at;
                 """,
                 (
                     space_id,
@@ -119,7 +147,22 @@ class ReservationService:
                     request.party_size,
                 ),
             )
-            reservation_id, created_at = cursor.fetchone()
+            reservation_row = cursor.fetchone()
+            if reservation_row is None:
+                raise RuntimeError("Reservation creation did not return a result.")
+            reservation_id, approval_status, created_at = reservation_row
+            cursor.execute(
+                """
+                INSERT INTO approval_requests (reservation_id)
+                VALUES (%s)
+                RETURNING id;
+                """,
+                (reservation_id,),
+            )
+            approval_row = cursor.fetchone()
+            if approval_row is None:
+                raise RuntimeError("Approval request creation did not return a result.")
+            approval_request_id = approval_row[0]
             cursor.execute(
                 "UPDATE availability SET is_available = FALSE WHERE id = %s;",
                 (availability[0],),
@@ -127,6 +170,8 @@ class ReservationService:
 
         return Reservation(
             id=reservation_id,
+            approval_request_id=approval_request_id,
+            approval_status=approval_status,
             space_name=request.space_name,
             date=request.date,
             start_time=request.start_time,
@@ -134,4 +179,128 @@ class ReservationService:
             party_size=request.party_size,
             hourly_rate=hourly_rate,
             created_at=created_at,
+        )
+
+
+class ApprovalService:
+    """Manage administrator decisions for held reservation requests."""
+
+    def __init__(self, connection_factory=get_connection) -> None:
+        self.connection_factory = connection_factory
+
+    def get(self, approval_request_id: int) -> ApprovalRequest:
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                return self._get_with_cursor(cursor, approval_request_id)
+
+    def list_pending(self) -> list[ApprovalRequest]:
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT ar.id, ar.reservation_id, ar.status, s.name, r.date,
+                           r.start_time, r.end_time, r.party_size, s.hourly_rate,
+                           r.created_at, ar.decision_note, ar.decided_at, ar.decided_by
+                    FROM approval_requests ar
+                    JOIN reservations r ON r.id = ar.reservation_id
+                    JOIN spaces s ON s.id = r.space_id
+                    WHERE ar.status = 'PENDING'
+                    ORDER BY ar.id;
+                    """
+                )
+                return [self._approval_from_row(row) for row in cursor.fetchall()]
+
+    def approve(
+        self, approval_request_id: int, note: str | None = None, decided_by: str = "administrator"
+    ) -> ApprovalRequest:
+        return self._decide(approval_request_id, "APPROVED", note, decided_by)
+
+    def refuse(
+        self, approval_request_id: int, note: str | None = None, decided_by: str = "administrator"
+    ) -> ApprovalRequest:
+        return self._decide(approval_request_id, "REFUSED", note, decided_by)
+
+    def _decide(
+        self, approval_request_id: int, status: str, note: str | None, decided_by: str
+    ) -> ApprovalRequest:
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT ar.reservation_id, ar.status, r.space_id, r.date,
+                           r.start_time, r.end_time
+                    FROM approval_requests ar
+                    JOIN reservations r ON r.id = ar.reservation_id
+                    WHERE ar.id = %s
+                    FOR UPDATE OF ar, r;
+                    """,
+                    (approval_request_id,),
+                )
+                decision_target = cursor.fetchone()
+                if decision_target is None:
+                    raise ApprovalRequestNotFoundError("Approval request was not found.")
+
+                reservation_id, current_status, space_id, reservation_date, start_time, end_time = decision_target
+                if current_status != "PENDING":
+                    raise ApprovalAlreadyDecidedError("Approval request has already been decided.")
+
+                cursor.execute(
+                    """
+                    UPDATE approval_requests
+                    SET status = %s, decision_note = %s, decided_at = NOW(), decided_by = %s
+                    WHERE id = %s;
+                    """,
+                    (status, note, decided_by, approval_request_id),
+                )
+                cursor.execute(
+                    "UPDATE reservations SET approval_status = %s WHERE id = %s;",
+                    (status, reservation_id),
+                )
+                if status == "REFUSED":
+                    cursor.execute(
+                        """
+                        UPDATE availability
+                        SET is_available = TRUE
+                        WHERE space_id = %s AND date = %s AND start_time = %s AND end_time = %s;
+                        """,
+                        (space_id, reservation_date, start_time, end_time),
+                    )
+
+                return self._get_with_cursor(cursor, approval_request_id)
+
+    @classmethod
+    def _get_with_cursor(cls, cursor, approval_request_id: int) -> ApprovalRequest:
+        cursor.execute(
+            """
+            SELECT ar.id, ar.reservation_id, ar.status, s.name, r.date,
+                   r.start_time, r.end_time, r.party_size, s.hourly_rate,
+                   r.created_at, ar.decision_note, ar.decided_at, ar.decided_by
+            FROM approval_requests ar
+            JOIN reservations r ON r.id = ar.reservation_id
+            JOIN spaces s ON s.id = r.space_id
+            WHERE ar.id = %s;
+            """,
+            (approval_request_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise ApprovalRequestNotFoundError("Approval request was not found.")
+        return cls._approval_from_row(row)
+
+    @staticmethod
+    def _approval_from_row(row: tuple) -> ApprovalRequest:
+        return ApprovalRequest(
+            id=row[0],
+            reservation_id=row[1],
+            status=row[2],
+            space_name=row[3],
+            date=row[4],
+            start_time=row[5],
+            end_time=row[6],
+            party_size=row[7],
+            hourly_rate=row[8],
+            created_at=row[9],
+            decision_note=row[10],
+            decided_at=row[11],
+            decided_by=row[12],
         )

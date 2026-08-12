@@ -1,6 +1,14 @@
 -- Enable pgvector for static content embeddings
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- DROP tables if they exist (for dev purposes)
+DROP TABLE IF EXISTS doc_chunks CASCADE;
+DROP TABLE IF EXISTS spaces CASCADE;
+DROP TABLE IF EXISTS working_hours CASCADE;
+DROP TABLE IF EXISTS availability CASCADE;
+DROP TABLE IF EXISTS reservations CASCADE;
+DROP TABLE IF EXISTS approval_requests CASCADE;
+
 -- ============ STATIC DATA (retrieved via similarity search) ============
 
 CREATE TABLE doc_chunks (
@@ -50,6 +58,18 @@ CREATE TABLE reservations (
     start_time TIME NOT NULL,
     end_time TIME NOT NULL,
     party_size INTEGER NOT NULL CHECK (party_size > 0),
+    approval_status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK (approval_status IN ('PENDING', 'APPROVED', 'REFUSED')),
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     CHECK (end_time > start_time)
+);
+
+CREATE TABLE approval_requests (
+    id SERIAL PRIMARY KEY,
+    reservation_id INTEGER NOT NULL UNIQUE REFERENCES reservations(id),
+    status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'APPROVED', 'REFUSED')),
+    decision_note TEXT,
+    decided_at TIMESTAMP,
+    decided_by TEXT
 );

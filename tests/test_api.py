@@ -1,13 +1,24 @@
-from types import SimpleNamespace
+from dataclasses import replace
 from datetime import date, datetime, time
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
 
-from src.api.dependencies import get_orchestrator, get_reservation_service
+from src.api.dependencies import (
+    get_approval_agent,
+    get_approval_service,
+    get_orchestrator,
+    get_reservation_service,
+)
 from src.api.main import app
 from src.chat.orchestrator import ChatResponse
+from openai.types.completion_usage import CompletionUsage
 from src.reservations import (
+    ApprovalRequest,
+    ApprovalRequestNotFoundError,
     Reservation,
     ReservationUnavailableError,
     SpaceNotFoundError,
@@ -35,11 +46,43 @@ class FakeReservationService:
         self.requests = []
 
     def create(self, request):
-        self.requests.app end(request)
+        self.requests.append(request)
         if self.error is not None:
             raise self.error
         assert self.reservation is not None
         return self.reservation
+
+
+class FakeApprovalService:
+    def __init__(self, approval: ApprovalRequest | None = None, error: Exception | None = None):
+        self.approval = approval
+        self.error = error
+        self.requested_ids: list[int] = []
+
+    def get(self, approval_request_id: int) -> ApprovalRequest:
+        self.requested_ids.append(approval_request_id)
+        if self.error is not None:
+            raise self.error
+        assert self.approval is not None
+        return self.approval
+
+
+class FakeApprovalAgent:
+    def __init__(self, service: FakeApprovalService):
+        self.service = service
+        self.decisions: list[tuple[int, str, str | None]] = []
+
+    def decide(self, approval_request_id: int, decision: str, note: str | None = None) -> str:
+        self.decisions.append((approval_request_id, decision, note))
+        assert self.service.approval is not None
+        self.service.approval = replace(
+            self.service.approval,
+            status="APPROVED" if decision == "approve" else "REFUSED",
+            decision_note=note,
+            decided_at=datetime(2026, 8, 12, 9, 0),
+            decided_by="administrator",
+        )
+        return f"Reservation request {approval_request_id} was {decision}d."
 
 
 @pytest.fixture
@@ -66,10 +109,13 @@ def test_chat_returns_answer_usage_and_citations_without_chunk_content():
     fake_orchestrator = FakeOrchestrator(
         response=ChatResponse(
             answer="Bookings require a 20% deposit for the Event Hall.",
-            usage=SimpleNamespace(
-                prompt_tokens=12,
-                completion_tokens=8,
-                total_tokens=20,
+            usage=cast(
+                CompletionUsage,
+                SimpleNamespace(
+                    prompt_tokens=12,
+                    completion_tokens=8,
+                    total_tokens=20,
+                ),
             ),
             chunks=[
                 {
@@ -147,12 +193,14 @@ def test_create_reservation_returns_confirmation_without_contact_details():
     fake_service = FakeReservationService(
         reservation=Reservation(
             id=15,
+            approval_request_id=31,
+            approval_status="PENDING",
             space_name="Studio A",
             date=date(2026, 8, 12),
             start_time=time(9),
             end_time=time(11),
             party_size=6,
-            hourly_rate=45,
+            hourly_rate=Decimal("45.00"),
             created_at=datetime(2026, 8, 11, 10, 30),
         )
     )
@@ -173,9 +221,11 @@ def test_create_reservation_returns_confirmation_without_contact_details():
         )
 
     app.dependency_overrides.clear()
-    assert response.status_code == 201
+    assert response.status_code == 202
     assert response.json() == {
         "id": 15,
+        "approval_request_id": 31,
+        "approval_status": "PENDING",
         "space_name": "Studio A",
         "date": "2026-08-12",
         "start_time": "09:00:00",
@@ -238,3 +288,83 @@ def test_create_reservation_maps_service_errors(error, status_code, detail):
     app.dependency_overrides.clear()
     assert response.status_code == status_code
     assert response.json() == {"detail": detail}
+
+
+def _pending_approval() -> ApprovalRequest:
+    return ApprovalRequest(
+        id=31,
+        reservation_id=15,
+        status="PENDING",
+        space_name="Studio A",
+        date=date(2026, 8, 12),
+        start_time=time(9),
+        end_time=time(11),
+        party_size=6,
+        hourly_rate=Decimal("45.00"),
+        created_at=datetime(2026, 8, 11, 10, 30),
+        decision_note=None,
+        decided_at=None,
+        decided_by=None,
+    )
+
+
+def test_get_approval_request_hides_customer_contact():
+    fake_service = FakeApprovalService(approval=_pending_approval())
+    app.dependency_overrides[get_approval_service] = lambda: fake_service
+
+    with TestClient(app) as test_client:
+        response = test_client.get("/admin/approvals/31")
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": 31,
+        "reservation_id": 15,
+        "status": "PENDING",
+        "space_name": "Studio A",
+        "date": "2026-08-12",
+        "start_time": "09:00:00",
+        "end_time": "11:00:00",
+        "party_size": 6,
+        "hourly_rate": 45.0,
+        "created_at": "2026-08-11T10:30:00",
+        "decision_note": None,
+        "decided_at": None,
+        "decided_by": None,
+    }
+    assert "customer_contact" not in response.json()
+
+
+def test_admin_decision_invokes_agent_and_returns_updated_approval():
+    fake_service = FakeApprovalService(approval=_pending_approval())
+    fake_agent = FakeApprovalAgent(fake_service)
+    app.dependency_overrides[get_approval_service] = lambda: fake_service
+    app.dependency_overrides[get_approval_agent] = lambda: fake_agent
+
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/admin/approvals/31/decision",
+            json={"decision": "approve", "note": "Approved for the workshop."},
+        )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["approval"]["status"] == "APPROVED"
+    assert response.json()["approval"]["decision_note"] == "Approved for the workshop."
+    assert response.json()["agent_message"] == "Reservation request 31 was approved."
+    assert fake_agent.decisions == [(31, "approve", "Approved for the workshop.")]
+
+
+def test_admin_decision_returns_not_found_for_unknown_approval_request():
+    fake_service = FakeApprovalService(error=ApprovalRequestNotFoundError("missing"))
+    app.dependency_overrides[get_approval_service] = lambda: fake_service
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.post(
+            "/admin/approvals/99/decision",
+            json={"decision": "refuse"},
+        )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Approval request was not found."}

@@ -6,7 +6,8 @@ from src.config import Settings
 from src.embeddings import EmbeddingService
 from src.retrieval.vector_store import VectorStore
 from src.chat.orchestrator import ChatOrchestrator
-from src.reservations import ReservationService
+from src.agents.approval_agent import ApprovalAgent
+from src.reservations import ApprovalService, ReservationService
 
 
 @lru_cache()
@@ -42,3 +43,13 @@ def get_orchestrator() -> ChatOrchestrator:
 @lru_cache()
 def get_reservation_service() -> ReservationService:
     return ReservationService()
+
+
+@lru_cache()
+def get_approval_service() -> ApprovalService:
+    return ApprovalService()
+
+
+@lru_cache()
+def get_approval_agent() -> ApprovalAgent:
+    return ApprovalAgent.from_settings(get_settings(), get_approval_service())
