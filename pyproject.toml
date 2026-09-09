@@ -20,6 +20,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "spacy>=3.7",
     "uvicorn[standard]>=0.30",
+    "fastmcp>=3.4.7",
 ]
 
 [project.optional-dependencies]

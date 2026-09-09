@@ -54,6 +54,7 @@ CREATE TABLE reservations (
     space_id INTEGER NOT NULL REFERENCES spaces(id),
     customer_name TEXT NOT NULL,
     customer_contact TEXT NOT NULL,
+    car_number TEXT NOT NULL,
     date DATE NOT NULL,
     start_time TIME NOT NULL,
     end_time TIME NOT NULL,

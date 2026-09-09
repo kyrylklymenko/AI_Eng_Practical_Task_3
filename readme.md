@@ -15,6 +15,7 @@ contain an answer, the assistant returns its explicit fallback response.
 - `src/api/main.py` exposes a minimal public API with source citations.
 - `src/reservations.py` manages held reservation requests and approval decisions.
 - `src/agents/approval_agent.py` is a LangChain administrator-facing agent.
+- `src/mcp/file_io.py` is the local FastMCP confirmed-reservation file writer.
 
 The database also contains tables for spaces, working hours, availability, and
 reservations. `POST /reservations` accepts customer details and creates a
@@ -41,7 +42,8 @@ OPENROUTER_API_KEY=your-key
 
 Optional settings are `OPENROUTER_BASE_URL`, `CHAT_MODEL`, `EMBEDDING_MODEL`,
 `EMBEDDING_DIM` (must remain `1536`), `RETRIEVAL_TOP_K`, `APP_ENV`, and
-`LOG_LEVEL`.
+`LOG_LEVEL`. `RESERVATIONS_OUTPUT_FILE` is optional and, when set, must point
+inside `data/output`; it defaults to `data/output/confirmed_reservations.txt`.
 
 Initialize the local database, then load the static-document embeddings:
 
@@ -97,7 +99,7 @@ the named space does not exist.
 ```powershell
 curl -X POST http://127.0.0.1:8000/reservations `
 	-H "Content-Type: application/json" `
-	-d '{"customer_name":"Avery Morgan","customer_contact":"avery@example.com","space_name":"Studio A","date":"2026-08-12","start_time":"09:00:00","end_time":"11:00:00","party_size":6}'
+	-d '{"customer_name":"Avery Morgan","customer_contact":"avery@example.com","car_number":"AB123CD","space_name":"Studio A","date":"2026-08-12","start_time":"09:00:00","end_time":"11:00:00","party_size":6}'
 ```
 
 The `202 Accepted` response includes `approval_request_id` and a `PENDING`
@@ -127,6 +129,25 @@ To refuse instead, send `{"decision":"refuse"}`. A refusal releases the
 held slot so it can be requested again. This endpoint is intentionally
 unauthenticated and synchronous because it is a local course exercise, not a
 production administrator channel.
+
+### Confirmed Reservation Export
+
+After an administrator approves a request, the local FastMCP file writer
+appends one record to `data/output/confirmed_reservations.txt`. It writes only
+approved reservations in this logical format:
+
+```text
+Name | Car Number | Reservation Period | Approval Time
+```
+
+The MCP tool accepts only these four structured values and always writes below
+the project-owned `data/output` directory. It uses append-only UTF-8 output,
+CSV escaping for pipe characters, and a forced file sync. Start it locally
+over stdio for MCP-client demonstrations:
+
+```powershell
+python -m src.mcp.file_io
+```
 
 ## Tests
 

@@ -20,6 +20,7 @@ class Settings:
     app_env: str
     log_level: str
     retrieval_top_k: int
+    reservations_output_file: str | None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,6 +50,7 @@ class Settings:
             app_env=os.getenv("APP_ENV", "development"),
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             retrieval_top_k=int(os.getenv("RETRIEVAL_TOP_K", "4")),
+            reservations_output_file=os.getenv("RESERVATIONS_OUTPUT_FILE"),
         )
 
     def create_llm_client(self) -> OpenAI:

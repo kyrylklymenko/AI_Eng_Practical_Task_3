@@ -75,13 +75,14 @@ class ReservationRequest(BaseModel):
 
 	customer_name: str = Field(min_length=1, max_length=200)
 	customer_contact: str = Field(min_length=1, max_length=320)
+	car_number: str = Field(min_length=1, max_length=30)
 	space_name: str = Field(min_length=1, max_length=200)
 	date: date
 	start_time: time
 	end_time: time
 	party_size: int = Field(gt=0)
 
-	@field_validator("customer_name", "customer_contact", "space_name")
+	@field_validator("customer_name", "customer_contact", "car_number", "space_name")
 	@classmethod
 	def fields_must_not_be_blank(cls, value: str) -> str:
 		normalized_value = value.strip()
@@ -202,6 +203,7 @@ def create_reservation(
 			ReservationCreateRequest(
 				customer_name=request.customer_name,
 				customer_contact=request.customer_contact,
+				car_number=request.car_number,
 				space_name=request.space_name,
 				date=request.date,
 				start_time=request.start_time,

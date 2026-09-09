@@ -195,6 +195,7 @@ def test_create_reservation_returns_confirmation_without_contact_details():
             id=15,
             approval_request_id=31,
             approval_status="PENDING",
+            car_number="AB123CD",
             space_name="Studio A",
             date=date(2026, 8, 12),
             start_time=time(9),
@@ -212,6 +213,7 @@ def test_create_reservation_returns_confirmation_without_contact_details():
             json={
                 "customer_name": "  Avery Morgan  ",
                 "customer_contact": "avery@example.com",
+                "car_number": " AB123CD ",
                 "space_name": "  Studio A  ",
                 "date": "2026-08-12",
                 "start_time": "09:00:00",
@@ -235,16 +237,19 @@ def test_create_reservation_returns_confirmation_without_contact_details():
         "created_at": "2026-08-11T10:30:00",
     }
     assert fake_service.requests[0].customer_name == "Avery Morgan"
+    assert fake_service.requests[0].car_number == "AB123CD"
     assert fake_service.requests[0].space_name == "Studio A"
     assert "customer_contact" not in response.json()
+    assert "car_number" not in response.json()
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"customer_name": "", "customer_contact": "a@example.com", "space_name": "Studio A", "date": "2026-08-12", "start_time": "09:00", "end_time": "11:00", "party_size": 2},
-        {"customer_name": "Avery", "customer_contact": "a@example.com", "space_name": "Studio A", "date": "2026-08-12", "start_time": "11:00", "end_time": "09:00", "party_size": 2},
-        {"customer_name": "Avery", "customer_contact": "a@example.com", "space_name": "Studio A", "date": "2026-08-12", "start_time": "09:00", "end_time": "11:00", "party_size": 0},
+        {"customer_name": "", "customer_contact": "a@example.com", "car_number": "AB123CD", "space_name": "Studio A", "date": "2026-08-12", "start_time": "09:00", "end_time": "11:00", "party_size": 2},
+        {"customer_name": "Avery", "customer_contact": "a@example.com", "car_number": "AB123CD", "space_name": "Studio A", "date": "2026-08-12", "start_time": "11:00", "end_time": "09:00", "party_size": 2},
+        {"customer_name": "Avery", "customer_contact": "a@example.com", "car_number": "AB123CD", "space_name": "Studio A", "date": "2026-08-12", "start_time": "09:00", "end_time": "11:00", "party_size": 0},
+        {"customer_name": "Avery", "customer_contact": "a@example.com", "car_number": " ", "space_name": "Studio A", "date": "2026-08-12", "start_time": "09:00", "end_time": "11:00", "party_size": 2},
     ],
 )
 def test_create_reservation_rejects_invalid_input_before_calling_service(payload):
@@ -277,6 +282,7 @@ def test_create_reservation_maps_service_errors(error, status_code, detail):
             json={
                 "customer_name": "Avery",
                 "customer_contact": "avery@example.com",
+                "car_number": "AB123CD",
                 "space_name": "Studio A",
                 "date": "2026-08-12",
                 "start_time": "09:00",
@@ -295,6 +301,8 @@ def _pending_approval() -> ApprovalRequest:
         id=31,
         reservation_id=15,
         status="PENDING",
+        customer_name="Avery Morgan",
+        car_number="AB123CD",
         space_name="Studio A",
         date=date(2026, 8, 12),
         start_time=time(9),

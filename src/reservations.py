@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import date, datetime, time
 from decimal import Decimal
 
@@ -35,6 +36,7 @@ class ApprovalAlreadyDecidedError(ReservationError):
 class ReservationRequest:
     customer_name: str
     customer_contact: str
+    car_number: str
     space_name: str
     date: date
     start_time: time
@@ -47,6 +49,7 @@ class Reservation:
     id: int
     approval_request_id: int
     approval_status: str
+    car_number: str
     space_name: str
     date: date
     start_time: time
@@ -61,6 +64,8 @@ class ApprovalRequest:
     id: int
     reservation_id: int
     status: str
+    customer_name: str
+    car_number: str
     space_name: str
     date: date
     start_time: time
@@ -71,6 +76,7 @@ class ApprovalRequest:
     decision_note: str | None
     decided_at: datetime | None
     decided_by: str | None
+    export_warning: str | None = None
 
 
 class ReservationService:
@@ -128,19 +134,21 @@ class ReservationService:
                     space_id,
                     customer_name,
                     customer_contact,
+                    car_number,
                     date,
                     start_time,
                     end_time,
                     party_size,
                     approval_status
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'PENDING')
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'PENDING')
                 RETURNING id, approval_status, created_at;
                 """,
                 (
                     space_id,
                     request.customer_name,
                     request.customer_contact,
+                    request.car_number,
                     request.date,
                     request.start_time,
                     request.end_time,
@@ -172,6 +180,7 @@ class ReservationService:
             id=reservation_id,
             approval_request_id=approval_request_id,
             approval_status=approval_status,
+            car_number=request.car_number,
             space_name=request.space_name,
             date=request.date,
             start_time=request.start_time,
@@ -185,8 +194,9 @@ class ReservationService:
 class ApprovalService:
     """Manage administrator decisions for held reservation requests."""
 
-    def __init__(self, connection_factory=get_connection) -> None:
+    def __init__(self, connection_factory=get_connection, exporter=None) -> None:
         self.connection_factory = connection_factory
+        self.exporter = exporter
 
     def get(self, approval_request_id: int) -> ApprovalRequest:
         with self.connection_factory() as connection:
@@ -198,8 +208,9 @@ class ApprovalService:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    SELECT ar.id, ar.reservation_id, ar.status, s.name, r.date,
-                           r.start_time, r.end_time, r.party_size, s.hourly_rate,
+                          SELECT ar.id, ar.reservation_id, ar.status, r.customer_name,
+                              r.car_number, s.name, r.date, r.start_time, r.end_time,
+                              r.party_size, s.hourly_rate,
                            r.created_at, ar.decision_note, ar.decided_at, ar.decided_by
                     FROM approval_requests ar
                     JOIN reservations r ON r.id = ar.reservation_id
@@ -213,7 +224,14 @@ class ApprovalService:
     def approve(
         self, approval_request_id: int, note: str | None = None, decided_by: str = "administrator"
     ) -> ApprovalRequest:
-        return self._decide(approval_request_id, "APPROVED", note, decided_by)
+        approval = self._decide(approval_request_id, "APPROVED", note, decided_by)
+        if self.exporter is None:
+            return approval
+        try:
+            self.exporter.export(approval)
+        except Exception:
+            return replace(approval, export_warning="Reservation approved, but file export failed.")
+        return approval
 
     def refuse(
         self, approval_request_id: int, note: str | None = None, decided_by: str = "administrator"
@@ -272,8 +290,9 @@ class ApprovalService:
     def _get_with_cursor(cls, cursor, approval_request_id: int) -> ApprovalRequest:
         cursor.execute(
             """
-            SELECT ar.id, ar.reservation_id, ar.status, s.name, r.date,
-                   r.start_time, r.end_time, r.party_size, s.hourly_rate,
+                 SELECT ar.id, ar.reservation_id, ar.status, r.customer_name,
+                     r.car_number, s.name, r.date, r.start_time, r.end_time,
+                     r.party_size, s.hourly_rate,
                    r.created_at, ar.decision_note, ar.decided_at, ar.decided_by
             FROM approval_requests ar
             JOIN reservations r ON r.id = ar.reservation_id
@@ -293,14 +312,16 @@ class ApprovalService:
             id=row[0],
             reservation_id=row[1],
             status=row[2],
-            space_name=row[3],
-            date=row[4],
-            start_time=row[5],
-            end_time=row[6],
-            party_size=row[7],
-            hourly_rate=row[8],
-            created_at=row[9],
-            decision_note=row[10],
-            decided_at=row[11],
-            decided_by=row[12],
+            customer_name=row[3],
+            car_number=row[4],
+            space_name=row[5],
+            date=row[6],
+            start_time=row[7],
+            end_time=row[8],
+            party_size=row[9],
+            hourly_rate=row[10],
+            created_at=row[11],
+            decision_note=row[12],
+            decided_at=row[13],
+            decided_by=row[14],
         )

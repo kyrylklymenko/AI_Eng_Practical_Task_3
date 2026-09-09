@@ -46,4 +46,5 @@ def _approval_summary(approval: ApprovalRequest) -> dict:
         "decision_note": approval.decision_note,
         "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
         "decided_by": approval.decided_by,
+        "export_warning": approval.export_warning,
     }

@@ -7,6 +7,7 @@ from src.embeddings import EmbeddingService
 from src.retrieval.vector_store import VectorStore
 from src.chat.orchestrator import ChatOrchestrator
 from src.agents.approval_agent import ApprovalAgent
+from src.mcp.reservation_export import ConfirmedReservationExporter
 from src.reservations import ApprovalService, ReservationService
 
 
@@ -47,7 +48,9 @@ def get_reservation_service() -> ReservationService:
 
 @lru_cache()
 def get_approval_service() -> ApprovalService:
-    return ApprovalService()
+    return ApprovalService(
+        exporter=ConfirmedReservationExporter(get_settings().reservations_output_file)
+    )
 
 
 @lru_cache()
