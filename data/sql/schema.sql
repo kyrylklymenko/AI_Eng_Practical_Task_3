@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS working_hours CASCADE;
 DROP TABLE IF EXISTS availability CASCADE;
 DROP TABLE IF EXISTS reservations CASCADE;
 DROP TABLE IF EXISTS approval_requests CASCADE;
+DROP TABLE IF EXISTS approval_threads CASCADE;
 
 -- ============ STATIC DATA (retrieved via similarity search) ============
 
@@ -73,4 +74,12 @@ CREATE TABLE approval_requests (
     decision_note TEXT,
     decided_at TIMESTAMP,
     decided_by TEXT
+);
+
+-- Join between an approval request and the LangGraph conversation thread that
+-- is paused waiting for the administrator decision on it.
+CREATE TABLE approval_threads (
+    approval_request_id INTEGER PRIMARY KEY REFERENCES approval_requests(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
