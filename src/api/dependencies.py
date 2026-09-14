@@ -8,6 +8,9 @@ from src.retrieval.vector_store import VectorStore
 from src.chat.orchestrator import ChatOrchestrator
 from src.agents.approval_agent import ApprovalAgent
 from src.mcp.reservation_export import ConfirmedReservationExporter
+from src.graph.factory import build_pipeline
+from src.graph.pipeline import BookingPipeline
+from src.graph.registry import ApprovalThreadRegistry
 from src.reservations import ApprovalService, ReservationService
 
 
@@ -56,3 +59,14 @@ def get_approval_service() -> ApprovalService:
 @lru_cache()
 def get_approval_agent() -> ApprovalAgent:
     return ApprovalAgent.from_settings(get_settings(), get_approval_service())
+
+
+@lru_cache()
+def get_pipeline() -> BookingPipeline:
+    """Build the LangGraph pipeline once per process."""
+    return build_pipeline(get_settings())
+
+
+@lru_cache()
+def get_thread_registry() -> ApprovalThreadRegistry:
+    return ApprovalThreadRegistry()

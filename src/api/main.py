@@ -12,10 +12,14 @@ from src.api.dependencies import (
 	get_approval_agent,
 	get_approval_service,
 	get_orchestrator,
+	get_pipeline,
 	get_reservation_service,
+	get_thread_registry,
 )
 from src.agents.approval_agent import ApprovalAgent
 from src.chat.orchestrator import ChatOrchestrator
+from src.graph.pipeline import BookingPipeline, TurnResult
+from src.graph.registry import ApprovalThreadRegistry
 from src.reservations import (
 	ApprovalAlreadyDecidedError,
 	ApprovalRequest,
@@ -149,6 +153,64 @@ class ApprovalDecisionResponse(BaseModel):
 	agent_message: str
 
 
+class ConversationMessageRequest(BaseModel):
+	"""One customer turn routed through the orchestrated pipeline."""
+
+	message: str = Field(min_length=1, max_length=2000)
+
+	@field_validator("message")
+	@classmethod
+	def message_must_not_be_blank(cls, value: str) -> str:
+		normalized_value = value.strip()
+		if not normalized_value:
+			raise ValueError("Message must not be blank.")
+		return normalized_value
+
+
+class TurnResponse(BaseModel):
+	"""Result of one pipeline run on a conversation thread."""
+
+	thread_id: str
+	status: str
+	answer: str
+	citations: list[CitationResponse] = []
+	usage: UsageResponse | None = None
+	missing_fields: list[str] = []
+	approval_request_id: int | None = None
+	approval_status: str | None = None
+	agent_message: str | None = None
+	export_warning: str | None = None
+	pending_approval: dict[str, Any] | None = None
+
+
+class PendingApprovalResponse(BaseModel):
+	"""A held request the administrator still has to decide."""
+
+	approval_request_id: int
+	reservation_id: int
+	space_name: str
+	date: date
+	start_time: time
+	end_time: time
+	party_size: int
+	hourly_rate: float
+	thread_id: str | None = None
+
+
+class GraphDecisionRequest(BaseModel):
+	"""Administrator decision that resumes a paused conversation thread."""
+
+	decision: str = Field(pattern="^(approve|refuse)$")
+	note: str | None = Field(default=None, max_length=1000)
+	decided_by: str = Field(default="administrator", max_length=100)
+
+	@field_validator("note")
+	@classmethod
+	def normalize_graph_note(cls, value: str | None) -> str | None:
+		return value.strip() if value and value.strip() else None
+
+
+
 app = FastAPI(
 	title="Harborview Studios Booking Assistant",
 	version="0.1.0",
@@ -272,6 +334,138 @@ def decide_approval_request(
 	return ApprovalDecisionResponse(
 		approval=_approval_response(approval),
 		agent_message=agent_message,
+	)
+
+
+# --------------------------------------------------------------------------- #
+# Orchestrated pipeline (LangGraph)
+# --------------------------------------------------------------------------- #
+
+
+@app.post(
+	"/conversations/{thread_id}/messages",
+	response_model=TurnResponse,
+	tags=["pipeline"],
+)
+def send_conversation_message(
+	thread_id: str,
+	request: ConversationMessageRequest,
+	pipeline: BookingPipeline = Depends(get_pipeline),
+) -> TurnResponse:
+	"""Run one customer turn through the orchestrated booking pipeline."""
+	try:
+		result = pipeline.send(thread_id, request.message)
+	except ValueError as error:
+		raise HTTPException(status_code=422, detail=str(error)) from error
+	except Exception as error:
+		raise HTTPException(status_code=500, detail="Unable to process the message.") from error
+	return _turn_response(result)
+
+
+@app.get("/conversations/{thread_id}", response_model=TurnResponse, tags=["pipeline"])
+def get_conversation(
+	thread_id: str,
+	pipeline: BookingPipeline = Depends(get_pipeline),
+) -> TurnResponse:
+	"""Report the persisted state of one conversation thread."""
+	state = pipeline.snapshot(thread_id)
+	if not state:
+		raise HTTPException(status_code=404, detail="Conversation thread was not found.")
+	pending = pipeline.pending_interrupt(thread_id)
+	answer = ""
+	for message in reversed(state.get("messages") or []):
+		if getattr(message, "type", None) == "ai":
+			answer = str(message.content)
+			break
+	return TurnResponse(
+		thread_id=thread_id,
+		status="awaiting_approval" if pending else str(state.get("stage") or "answered"),
+		answer=answer,
+		missing_fields=list(state.get("missing_fields") or []),
+		approval_request_id=state.get("approval_request_id"),
+		approval_status=state.get("approval_status"),
+		pending_approval=pending,
+	)
+
+
+@app.get(
+	"/admin/graph/pending",
+	response_model=list[PendingApprovalResponse],
+	tags=["admin"],
+)
+def list_pending_graph_approvals(
+	service: ApprovalService = Depends(get_approval_service),
+	registry: ApprovalThreadRegistry = Depends(get_thread_registry),
+) -> list[PendingApprovalResponse]:
+	"""List held requests together with the thread each one can be resumed on."""
+	try:
+		pending = service.list_pending()
+	except Exception as error:
+		raise HTTPException(status_code=500, detail="Unable to list pending approvals.") from error
+	return [
+		PendingApprovalResponse(
+			approval_request_id=approval.id,
+			reservation_id=approval.reservation_id,
+			space_name=approval.space_name,
+			date=approval.date,
+			start_time=approval.start_time,
+			end_time=approval.end_time,
+			party_size=approval.party_size,
+			hourly_rate=float(approval.hourly_rate),
+			thread_id=registry.thread_for(approval.id),
+		)
+		for approval in pending
+	]
+
+
+@app.post(
+	"/admin/graph/approvals/{approval_request_id}/decision",
+	response_model=TurnResponse,
+	tags=["admin"],
+)
+def decide_graph_approval(
+	approval_request_id: int,
+	request: GraphDecisionRequest,
+	pipeline: BookingPipeline = Depends(get_pipeline),
+	registry: ApprovalThreadRegistry = Depends(get_thread_registry),
+) -> TurnResponse:
+	"""Resume the paused conversation with an explicit administrator decision."""
+	thread_id = registry.thread_for(approval_request_id)
+	if thread_id is None:
+		raise HTTPException(
+			status_code=404, detail="No paused conversation owns that approval request."
+		)
+	try:
+		result = pipeline.decide(
+			thread_id, request.decision, request.note, request.decided_by
+		)
+	except LookupError as error:
+		raise HTTPException(status_code=409, detail=str(error)) from error
+	except ValueError as error:
+		raise HTTPException(status_code=422, detail=str(error)) from error
+	except Exception as error:
+		raise HTTPException(
+			status_code=500, detail="Unable to apply the administrator decision."
+		) from error
+	return _turn_response(result)
+
+
+def _turn_response(result: TurnResult) -> TurnResponse:
+	usage = None
+	if result.usage:
+		usage = UsageResponse(**result.usage)
+	return TurnResponse(
+		thread_id=result.thread_id,
+		status=result.status,
+		answer=result.answer,
+		citations=[CitationResponse(**citation) for citation in result.citations],
+		usage=usage,
+		missing_fields=result.missing_fields,
+		approval_request_id=result.approval_request_id,
+		approval_status=result.approval_status,
+		agent_message=result.agent_message,
+		export_warning=result.export_warning,
+		pending_approval=result.interrupt,
 	)
 
 

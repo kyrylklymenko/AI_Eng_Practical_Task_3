@@ -21,6 +21,8 @@ class Settings:
     log_level: str
     retrieval_top_k: int
     reservations_output_file: str | None
+    graph_checkpoint_db: str
+    reservation_writer_mode: str
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -51,6 +53,10 @@ class Settings:
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             retrieval_top_k=int(os.getenv("RETRIEVAL_TOP_K", "4")),
             reservations_output_file=os.getenv("RESERVATIONS_OUTPUT_FILE"),
+            graph_checkpoint_db=os.getenv(
+                "GRAPH_CHECKPOINT_DB", "data/checkpoints/booking_graph.sqlite"
+            ),
+            reservation_writer_mode=os.getenv("RESERVATION_WRITER", "mcp"),
         )
 
     def create_llm_client(self) -> OpenAI:
