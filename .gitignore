@@ -11,3 +11,8 @@ wheels/
 
 # Local configuration and secrets
 .env
+
+# Runtime artefacts
+data/checkpoints/
+data/output/
+data/reports/
